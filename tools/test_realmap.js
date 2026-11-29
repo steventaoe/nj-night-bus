@@ -92,7 +92,8 @@ vm.runInContext(src + '\n;globalThis.__test={SIM,SCHED,DATA,posAt,renderSim,doJu
   'get EVENTS(){return EVENTS}, get EXTRA_DEPS(){return EXTRA_DEPS}, get EVENT_VER(){return EVENT_VER},' +
   'ACH, unlock, get achGot(){return achGot}, openAch, closeAch, renderAch, showToast, achTick,' +
   'get GOD(){return GOD}, setGod, godbtn, PRESETS, createEvent, addExtra, makeExtraV, autoDispatch, renderEvents,' +
-  'toWgs, distM, parseClock, clockInput, focusGodRoute, fillGodRoutes, fillGodDirs, fillGodStops, groute, gdir, gstop};',
+  'toWgs, distM, parseClock, clockInput, focusGodRoute, fillGodRoutes, fillGodDirs, fillGodStops, groute, gdir, gstop,' +
+  'speedpanel, godpanel, get panelStack(){return panelStack}, panelRaise, panelDrop, PANEL_Z0};',
   ctx, { timeout: 30000 });
 const T = ctx.__test || (ctx.globalThis && ctx.globalThis.__test);
 let pass = 0, fail = 0;
@@ -764,6 +765,105 @@ for (const p of ['sports', 'qingao', 'festival', 'lantern', 'laomendong']) {
   ok(!!T.achGot[p], p + ' preset unlocks its achievement「' + nm + '」');
 }
 byId['gclear'].onclick(); T.EXTRA_DEPS.length = 0; byId['godbtn'].onclick(); T.setReal(false);
+
+// 38. door-open gate (issue ①): an ultra-short dwell (< REAL_CFG.doorMin) is too brief for
+//     the door to open AND close around one passenger, so nobody boards/alights — pax flow
+//     matches door-open time exactly. Terminal is exempt (trip ends, doors stay open, empties).
+T.setReal(true); T.setDayType('weekday'); T.EVENTS.length = 0;
+let sawUltra = 0, ultraNonZero = 0, totalBoards = 0, termNonEmpty = 0, sawOpenShort = 0;
+for (const key of Object.keys(T.SCHED.dirs)) {
+  const v = T.SCHED.dirs[key];
+  for (let k = 0; k < v.deps.length; k++) {
+    const plan = T.planFor(v, key, k);
+    if (!plan || !plan.dwr) continue;
+    const pax = T.paxPlan(v, key, k, plan);
+    const n = v.stopT.length;
+    for (let i = 0; i < n; i++) {
+      totalBoards += pax.B[i];
+      if (plan.sk && plan.sk[i]) continue;                                   // 飞站 already zero
+      if (i === n - 1) { if (pax.occ[i] !== 0) termNonEmpty++; continue; }   // terminal clears
+      const d = plan.dwr[i];
+      if (d < T.REAL_CFG.doorMin - 1e-9) { sawUltra++; if (pax.B[i] !== 0 || pax.A[i] !== 0) ultraNonZero++; }
+      else if (d <= T.REAL_CFG.quickMax + 1e-9) sawOpenShort++;
+    }
+  }
+}
+ok(sawUltra > 0, 'realistic dwell model produces ultra-short stops (<doorMin=' + T.REAL_CFG.doorMin + ' min), got ' + sawUltra);
+ok(ultraNonZero === 0, 'ultra-short stops exchange nobody (门来不及全开→上/下车=0), violations=' + ultraNonZero);
+ok(sawOpenShort > 0, 'short door-cycle stops (doorMin<=d<=quickMax) still exist, got ' + sawOpenShort);
+ok(totalBoards > 0, 'network still boards passengers where the door opens long enough, total=' + totalBoards);
+ok(termNonEmpty === 0, 'terminal empties the bus despite the gate (occ[last]=0)');
+
+// 39. crowd injection (issue ②): off-stop diffusion, out-of-window zero effect, presets ↔ service
+const stopNames = Object.keys(T.DATA.stops);
+const anchor = T.DATA.stops[stopNames[0]];
+// (a) inject at a NON-stop point ~600m off any stop → must diffuse onto the nearest network stop
+T.EVENTS.length = 0;
+const offLat = anchor.lat + 0.005, offLng = anchor.lng + 0.005;
+const evOff = T.createEvent(offLat, offLng, { crowd: 4000, tStart: 1380, dur: 90, radius: 1500 }, null);
+ok(Object.keys(evOff.stopW).length >= 1, 'off-stop injection assigns crowd to >=1 nearby stop');
+// core invariant: crowd only lands on stops a bus ACTUALLY passes inside the window (else no relief)
+let offUnserved = 0, offNear = 0;
+for (const nm in evOff.stopW) {
+  let a = 0; for (const rid in (evOff.sched[nm] || {})) a += evOff.sched[nm][rid].length;
+  if (a === 0) offUnserved++;
+  if (T.distM([offLat, offLng], [T.DATA.stops[nm].lat, T.DATA.stops[nm].lng]) <= 1500 + 1e-6) offNear++;
+}
+ok(offUnserved === 0, 'off-stop crowd lands only on stops a bus passes in-window (扩散到正在运营的近站), stranded=' + offUnserved);
+ok(offNear >= 1, 'off-stop crowd reached >=1 stop within the drop radius, got ' + offNear);
+// (b) crowd injected entirely OUTSIDE any bus window (before the 15:00 first departure) → zero effect
+T.EVENTS.length = 0;
+T.createEvent(anchor.lat, anchor.lng, { crowd: 5000, tStart: 600, dur: 60, radius: 1500 }, null); // 10:00-11:00
+let earlyNonZero = 0;
+for (const nm of stopNames.slice(0, 60)) for (const rid in (T.DATA.stops[nm].routes || {}))
+  for (const clk of [500, 620, 700, 900, 1300, 1500, 1700]) if (T.eventBoard(nm, clk, rid) !== 0) earlyNonZero++;
+ok(earlyNonZero === 0, 'crowd injected before service / with no bus in its window yields ZERO boardings, got ' + earlyNonZero);
+// (c) every preset dispersal window sits inside the service window, overlaps live departures,
+//     AND spreads crowd only onto stops a bus actually passes in-window (no stranded crowd)
+const svcS = T.SCHED.start, svcE = T.SCHED.end;
+let winBad = [], noBus = [], stranded = [];
+for (const id in T.PRESETS) {
+  const pr = T.PRESETS[id]; const ts = T.parseClock(pr.time), te = ts + pr.dur;
+  if (ts < svcS - 1e-9 || te > svcE + 1e-9) winBad.push(id + '[' + T.fmtT(ts) + '->' + T.fmtT(te) + ']');
+  T.EVENTS.length = 0;
+  const s = T.DATA.stops[pr.stop];
+  const cLat = (pr.lat != null) ? pr.lat : (s ? s.lat : 32.06), cLng = (pr.lng != null) ? pr.lng : (s ? s.lng : 118.79);
+  const ev = T.createEvent(cLat, cLng, { crowd: pr.crowd, tStart: ts, dur: pr.dur, radius: pr.radius }, id);
+  let cnt = 0; for (const nm in ev.sched) for (const rid in ev.sched[nm]) cnt += ev.sched[nm][rid].length;
+  if (cnt === 0) noBus.push(id + '(' + pr.stop + ')');
+  for (const nm in ev.stopW) { let a = 0; for (const rid in (ev.sched[nm] || {})) a += ev.sched[nm][rid].length; if (a === 0) stranded.push(id + ':' + nm); }
+}
+T.EVENTS.length = 0;
+ok(winBad.length === 0, 'all preset 散场窗口 within night-bus service [' + T.fmtT(svcS) + '->' + T.fmtT(svcE) + ']: ' + winBad.join(';'));
+ok(noBus.length === 0, 'every preset 散场窗口 overlaps live nearby departures (散场末尾与夜班相匹配), missing: ' + noBus.join(','));
+ok(stranded.length === 0, 'presets spread crowd only onto stops a bus passes in-window (无被搁浅在"只有远处线路"站点的客流): ' + stranded.slice(0, 6).join(','));
+T.EVENTS.length = 0; T.EXTRA_DEPS.length = 0; T.setReal(false); T.setDayType('weekday');
+T.panelStack.length = 0;
+
+// 40. 左下角浮窗层叠：速度盘 / 金手指可同时显示，最近打开的须位于更上层
+// (a) 纯机制：panelRaise 把最近 raised 的面板置于更高 z-index，z 限制在 [PANEL_Z0, PANEL_Z0+100) 带内
+T.panelRaise(T.godpanel); T.panelRaise(T.speedpanel);
+ok(T.panelStack[T.panelStack.length - 1] === T.speedpanel, 'panelRaise: 后打开的速度盘位于层叠栈顶');
+ok(+T.speedpanel.style.zIndex > +T.godpanel.style.zIndex, 'panelRaise: 速度盘(后开) z-index 高于金手指(先开) → 显示在上层');
+T.panelRaise(T.godpanel);
+ok(T.panelStack[T.panelStack.length - 1] === T.godpanel, 'panelRaise: 重新打开金手指后它升至栈顶');
+ok(+T.godpanel.style.zIndex > +T.speedpanel.style.zIndex, 'panelRaise: 金手指(后开) z-index 反超速度盘 → 显示在上层');
+ok(+T.speedpanel.style.zIndex >= T.PANEL_Z0 && +T.godpanel.style.zIndex < T.PANEL_Z0 + 100,
+  'panelRaise: z-index 限制在 [' + T.PANEL_Z0 + ',' + (T.PANEL_Z0 + 100) + ') 带内，不越过侧栏(1300)/成就页(1400)/帮助(2000)');
+T.panelDrop(T.speedpanel); T.panelDrop(T.godpanel);
+ok(T.panelStack.length === 0, 'panelDrop: 关闭后从层叠栈移除');
+
+// (b) 集成：setSpeedPanel / setGod 打开时把对应面板置顶（金手指需现实模式）
+T.setReal(true);
+T.setSpeedPanel(true);
+ok(T.panelStack[T.panelStack.length - 1] === T.speedpanel, 'setSpeedPanel(true) 把速度盘置顶');
+T.setGod(true);
+ok(T.panelStack[T.panelStack.length - 1] === T.godpanel, 'setGod(true) 把金手指置顶（晚于速度盘打开 → 在上层）');
+ok(+T.godpanel.style.zIndex > +T.speedpanel.style.zIndex, 'setGod 后金手指 z-index 高于速度盘');
+T.setSpeedPanel(true);
+ok(+T.speedpanel.style.zIndex > +T.godpanel.style.zIndex, '再次打开速度盘后其 z-index 反超金手指（最近打开者恒在上层）');
+T.setSpeedPanel(false); T.setGod(false); T.setReal(false); T.setDayType('weekday');
+T.panelStack.length = 0;
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

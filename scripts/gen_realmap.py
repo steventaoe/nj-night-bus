@@ -591,13 +591,13 @@ html = '''<!DOCTYPE html>
    <div class="hsec">
     <h3>客流模拟与拥挤度</h3>
     <p>现实模式下，闪灯图新增<b>拥挤度</b>栏：按车型额定载客量计算实时车载人数与占比，分三档——<span style="color:#34d399">≤30% 舒适</span> / <span style="color:#fbbf24">30–70% 一般</span> / <span style="color:#f87171">70–100% 拥挤</span>，并显示当前站<b>上/下车人数</b>。理论模式仅显示额定载客提示。</p>
-    <p>额定载客量按车型估算：主城干线 10.5–12m 纯电动公交约 <b>90 人</b>（25–46 座+站立），溧水/高淳郊区线约 <b>70 人</b>，守时1号线双节车约 <b>150 人</b>（逐线精确配车未公开，故为车型级估计）。逐站上下车人数与<b>停站时长同源</b>：开关门即走的短停对应 0–1 人，普通停站数人，枢纽/夜生活大站长停对应多人，并与实测 POV 节奏一致。车载人数逐站累计（上车−下车），到终点清空。</p>
+    <p>额定载客量按车型估算：主城干线 10.5–12m 纯电动公交约 <b>90 人</b>（25–46 座+站立），溧水/高淳郊区线约 <b>70 人</b>，守时1号线双节车约 <b>150 人</b>（逐线精确配车未公开，故为车型级估计）。逐站上下车人数与<b>停站时长同源、与开门时间绝对匹配</b>：门来不及全开的<b>超短停站</b>（停站 &lt; <code>doorMin</code>≈15 秒，不足以完成"开门+一人上下+关门"）对应 <b>0 人</b>，开关门即走的短停对应 0–1 人，普通停站数人，枢纽/夜生活大站长停对应多人，并与实测 POV 节奏一致。车载人数逐站累计（上车−下车），到终点清空。</p>
     <p>预留<b>客流流线（OD）接口</b> <code>setODModel(fn)</code>：注入 <code>fn(线路,方向,班次,上车站i,下车站j)→人数</code> 即可用真实 OD 替换概率下车模型（本轮不计算，留待后续严肃研究）。另有 <code>setFlowModel(fn)</code> 覆盖逐站需求负载。</p>
    </div>
    <div class="hsec">
     <h3>金手指模式（活动客流与加车调度）</h3>
     <p>切到现实模式后，底部 <b>🪄 金手指</b> 按钮可用，打开调度台。可模拟<b>演唱会/体育赛事/音乐节/灯会</b>等深夜散场、地铁已停运、夜班公交接驳的场景：选预设（奥体演唱会/体育赛事/青奥演唱会/咪豆音乐节/秦淮灯会·白鹭洲/老门东灯会）一键注入，或调参（人数/散场时刻/持续/扩散半径）后点「放置」再<b>点击地图任意位置</b>自由注入。</p>
-    <p>注入的客流以<b>最近站点为中心向周边数站扩散</b>（距离衰减权重），并按各站途经线路分担——因此<b>换乘客流会外溢到其他线路</b>，影响整个线网。客流按散场曲线（前 15 分钟爬坡、随后衰减）守恒地分配到窗口内经过的各班车上。</p>
+    <p>注入的客流以<b>最近站点为中心向周边数站扩散</b>（距离衰减权重），但<b>只分到散场窗口内确有班车经过的站点</b>——近处已收车、只有远处线路在跑的站会被跳过，否则客流永远上不了车、也纾解不了拥挤（注入失效）。分到各站的客流按途经线路分担，因此<b>换乘客流会外溢到其他线路</b>，影响整个线网；再按散场曲线（前 15 分钟爬坡、随后衰减）守恒地分配到窗口内经过该站的各班车上。</p>
     <p><b>加车调度</b>：金手指模式可在线路/方向/站点下拉框选择<b>拥挤站直接加开一班车</b>，发车时刻默认设为当前模拟时间（不晚于现在），「现在/+10分/+20分」快捷按钮可配置即时或延时发车；活动散场致某站车载≥75% 时<b>自动从拥挤站加车纾解</b>，并把下方加车栏<b>自动跳到受影响线路</b>。现实模式<b>自动调度</b>则在某班车拥挤度≥90% 时，从<b>始发站加车并飞站</b>直达拥挤站。加车会分担注入客流、缓解拥挤——可在闪灯图对比加车前后占比。活动列表可单独移除或清空。</p>
    </div>
    <div class="hsec">
@@ -798,6 +798,10 @@ function posAt(v, el, plan) {
 const REAL_CFG = {
   depMax: 3.0,
   quickMin: 0.20, quickMax: 0.42, busyMul: [1.7, 3.4], normMul: [0.55, 1.4],
+  // doorMin: minimum dwell (min) for the door to open AND one passenger to finish
+  // boarding/alighting (~3s open + ~5-8s night passenger + ~3s close ≈ 15s). A shorter
+  // stop only cracks the doors → nobody exchanges (paxPlan gate). 上下车流量与开门时间绝对匹配.
+  doorMin: 0.25,
   lightSpacing: 0.55, turnLightDeg: 18, pRed: 0.34, redMin: 0.3, redMax: 1.6,
   pYellow: 0.12, yellowWait: 0.12, accel: 0.06, accelLong: 0.05,
   congMax: 0.75, fastGapKm: 2.5,
@@ -1058,7 +1062,8 @@ function setODModel(fn){ OD_MODEL=(typeof fn==='function')?fn:null; paxCache.cle
 function odFlow(rid,di,k,i,j){ try{ return OD_MODEL?OD_MODEL(rid,di,k,i,j):null; }catch(e){ return null; } }
 // Per-departure boardings/alightings/onboard, deterministic (separate rng stream so the
 // dwell sequence is unchanged). Pax counts are tied to the dwell tier so 上下车客流量与
-// 停站时间相匹配: short door-cycle → 0-1 pax, normal → a few, busy hub → many.
+// 停站时间相匹配: ultra-short (<doorMin, 门来不及全开) → 0, short door-cycle → 0-1,
+// normal → a few, busy hub → many.
 const PAX_BOARD = 0.6;
 const paxCache = new Map();
 function paxPlan(v,key,k,plan){
@@ -1086,6 +1091,10 @@ function paxPlan(v,key,k,plan){
     else if(i===0) alight=0;
     else alight=Math.round(onboard*alightProb(nm,i,n)*(0.8+rng()*0.4));
     alight=Math.min(onboard,alight);
+    // 开门时间闸：超短停站(d<doorMin)门来不及全开完成一次上下车 → 零吞吐，人流量与开门
+    // 时间绝对匹配。终点站(i===n-1)除外：行程结束车门常开，必清空。rng 已照常消耗，故
+    // 其余停站的随机序列与上下车人数完全不受影响（只把超短站的输出归零）。
+    if(i!==n-1 && d<REAL_CFG.doorMin-1e-9){ board=0; alight=0; }
     const afterAlight=onboard-alight;
     board=Math.min(board,cap-afterAlight);
     onboard=afterAlight+board;
@@ -1395,10 +1404,19 @@ gsvg.addEventListener('pointerup', () => { gdrag = false; });
 // ← → speed nudge lives at window level (keydown handler below) so it works
 // whenever the dial is open — the old gsvg-level listener never fired because
 // opening the panel leaves focus on the speed button, not the SVG.
+// 左下角浮窗（速度盘 / 金手指 …）可同时显示，要求"最近打开的置顶"。用一个有序栈记录打开
+// 顺序，每次开/关后按栈内次序从基线 PANEL_Z0 重新赋 z-index：既保证后开的压在先开的之上，
+// 又把 z 限制在 [1200,1300) 内，永不越过侧栏(1300)/成就页(1400)/帮助(2000) 等全屏浮层。
+const PANEL_Z0 = 1200;
+const panelStack = [];
+function panelRestack(){ panelStack.forEach((p,k)=>{ p.style.zIndex = String(PANEL_Z0 + k); }); }
+function panelRaise(el){ if(!el)return; const i=panelStack.indexOf(el); if(i>=0)panelStack.splice(i,1); panelStack.push(el); panelRestack(); }
+function panelDrop(el){ if(!el)return; const i=panelStack.indexOf(el); if(i>=0)panelStack.splice(i,1); panelRestack(); }
 const setSpeedPanel = open => {
   speedpanel.hidden = !open;
   speedbtn.classList.toggle('on', open);
   speedbtn.textContent = speedLabel(open);
+  if (open) panelRaise(speedpanel); else panelDrop(speedpanel);
 };
 speedbtn.onclick = () => setSpeedPanel(speedpanel.hidden);
 const modebtn = document.getElementById('modebtn');
@@ -2118,8 +2136,8 @@ function setGod(on){
   GOD=!!on&&REAL;
   godpanel.hidden=!GOD;
   godbtn.classList.toggle('on',GOD);
-  if(GOD){ unlock('godmode'); fillGodRoutes(); renderEvents(); const el=document.getElementById('gdeptime'); if(el)el.value=clockInput(SIM.t); }
-  else { armed=false; setCursor(''); }
+  if(GOD){ unlock('godmode'); fillGodRoutes(); renderEvents(); const el=document.getElementById('gdeptime'); if(el)el.value=clockInput(SIM.t); panelRaise(godpanel); }
+  else { armed=false; setCursor(''); panelDrop(godpanel); }
   dirty=true;
 }
 godbtn.onclick=()=>{ if(godbtn.disabled)return; setGod(!GOD); };
@@ -2159,7 +2177,16 @@ map.on('click',e=>{ if(!armed||!GOD)return; const w=toWgs(e.latlng.lat,e.latlng.
 function createEvent(lat,lng,p,preset){
   const ds=Object.keys(DATA.stops).map(nm=>[nm,distM([lat,lng],[DATA.stops[nm].lat,DATA.stops[nm].lng])]);
   ds.sort((a,b)=>a[1]-b[1]);
-  let use=ds.filter(d=>d[1]<=p.radius); if(!use.length)use=[ds[0]];
+  const tEnd=p.tStart+p.dur;
+  // 只有"窗口内确有班车经过"的站点才能纾解客流：分到窗口内无班次站点的客流永远上不了车
+  // （既不被任何班车吸收、也不缓解拥挤），等于注入失效——这正是"很远的线路在运营却纾解不了
+  // 近处客流"的情形。故仅在窗口内有班车经过的站点上按距离衰减分摊；半径内全无班次时退到
+  // 最近的"有班次"站点，再退到最近站（此时确无车可纾解，零影响是正确结果）。
+  const servedIn=nm=>{ const rr=DATA.stops[nm]&&DATA.stops[nm].routes; if(!rr)return false;
+    for(const rid in rr) for(const di of rr[rid]){ const v=SCHED.dirs[rid+'|'+di]; if(!v)continue; const idx=stopIdx(rid,di,nm); if(idx<0)continue;
+      for(let k=0;k<v.deps.length;k++){ const pass=v.deps[k]+v.stopT[idx]; if(pass>=p.tStart&&pass<=tEnd)return true; } }
+    return false; };
+  let use=ds.filter(d=>d[1]<=p.radius&&servedIn(d[0])); if(!use.length){ const sv=ds.find(d=>servedIn(d[0])); use=sv?[sv]:[ds[0]]; }
   const stopW={}; let tot=0;
   for(const [nm,d] of use){ const w=Math.pow(Math.max(0.05,1-d/p.radius),2); stopW[nm]=w; tot+=w; }
   for(const nm in stopW) stopW[nm]/=tot;
