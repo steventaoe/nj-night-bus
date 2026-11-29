@@ -261,5 +261,38 @@ ok(html.indexOf('compositionend') >= 0 && html.indexOf('isComposing') >= 0, 'aut
 ok(html.indexOf('id="pickfrom"') >= 0 && html.indexOf('id="pickto"') >= 0, 'map pick-point buttons for origin & destination');
 ok(html.indexOf('function nearestStop') >= 0 && html.indexOf("map.on('click'") >= 0, 'pick snaps to nearest stop on map click');
 
+// 15. 票价与支付方式换乘优惠（南京公交）：fareFor 只读 legs[].type/.board，可用合成行程精确验证
+const fakeItin = boards => ({ legs: boards.map(b => ({ type: 'ride', board: b })) });
+ok(!!P.PAY_METHODS && ['cash', 'adult', 'student', 'senior'].every(k => k in P.PAY_METHODS), 'PAY_METHODS 含现金/乘车码·成人卡·学生/60-69·70+/残疾 四种支付方式');
+ok(P.PAY_METHODS.cash.rate === 1 && P.PAY_METHODS.adult.rate === 0.8 && P.PAY_METHODS.student.rate === 0.5 && P.PAY_METHODS.senior.rate === 0, '折扣率：现金全价 / 成人卡8折 / 学生·60-69半价 / 70+免票');
+ok(P.TRANSFER_WINDOW === 90 && Math.abs(P.TRANSFER_CREDIT - 1.6) < 1e-9 && P.BASE_FARE === 2, '换乘优惠参数：基础¥2、90分钟窗口、公交换公交立减¥1.6');
+ok(P.fareFor(fakeItin([1000]), 'cash') === 2 && P.fareFor(fakeItin([1000]), 'adult') === 1.6 && P.fareFor(fakeItin([1000]), 'student') === 1 && P.fareFor(fakeItin([1000]), 'senior') === 0, '单程票价：现金¥2 / 成人卡¥1.6 / 学生¥1 / 70+¥0');
+ok(P.fareFor(fakeItin([1000, 1050]), 'adult') === 1.6, '成人卡90分钟内换乘：第2程立减¥1.6后免费 → 全程¥1.6');
+ok(P.fareFor(fakeItin([1000, 1050]), 'student') === 1, '学生/60-69卡90分钟内换乘：第2程免费 → 全程¥1');
+ok(P.fareFor(fakeItin([1000, 1050]), 'cash') === 4, '现金/乘车码无换乘优惠：两程¥4');
+ok(P.fareFor(fakeItin([1000, 1050]), 'senior') === 0, '70+/残疾全程免票¥0');
+ok(P.fareFor(fakeItin([1000, 1100]), 'adult') === 3.2, '成人卡换乘超90分钟：第2程不享立减 → ¥1.6+¥1.6=¥3.2');
+ok(P.fareFor(fakeItin([1000, 1100]), 'student') === 2, '学生卡换乘超90分钟：¥1+¥1=¥2');
+ok(P.fareFor(fakeItin([1000, 1090]), 'adult') === 1.6, '恰好90分钟（含边界）仍享换乘立减');
+ok(P.fareFor(fakeItin([1000, 1090.5]), 'adult') === 3.2, '超过90分钟窗口不享立减');
+ok(P.fareFor(fakeItin([1000, 1020, 1040]), 'adult') === 1.6 && P.fareFor(fakeItin([1000, 1020, 1040]), 'cash') === 6, '三程均在窗口内：成人卡¥1.6、现金¥6');
+ok(P.fareFor({ legs: [{ type: 'ride', board: 1000 }, { type: 'walk' }, { type: 'ride', board: 1030 }] }, 'adult') === 1.6, '步行接驳段不计入票价');
+ok(P.fmtFare(1.6) === '¥1.6' && P.fmtFare(2) === '¥2' && P.fmtFare(0) === '¥0' && P.fmtFare(3.2) === '¥3.2', 'fmtFare：整数不带小数、非整数保留一位');
+let fareMonoBad = 0, fareCashBad = 0;
+for (const [O, D] of pairs) for (const it of P.planOD(O, D, T0, opt).slice(0, 4)) {
+  const c = P.fareFor(it, 'cash'), a = P.fareFor(it, 'adult'), s = P.fareFor(it, 'student'), sr = P.fareFor(it, 'senior');
+  if (!(sr <= s + 1e-9 && s <= a + 1e-9 && a <= c + 1e-9)) fareMonoBad++;
+  if (c !== 2 * it.rides) fareCashBad++;
+}
+ok(fareMonoBad === 0, '真实方案票价单调：免票 ≤ 学生 ≤ 成人 ≤ 现金 (bad=' + fareMonoBad + ')');
+ok(fareCashBad === 0, '现金票价 === 基准 2×乘车段数，与 it.fare 一致 (bad=' + fareCashBad + ')');
+
+// 16. 候车显示移到两段线路之间、底部仅总候车；支付方式选择控件
+ok(html.indexOf('function waitNodeHTML') >= 0, '段间候车连接条 waitNodeHTML 存在');
+ok(html.indexOf('换乘候车') >= 0 && html.indexOf('总候车') >= 0, '渲染含"换乘候车"(段间)与"总候车"(底部汇总)');
+ok(html.indexOf('waitTxt') < 0, '底部不再逐段罗列候车(waitTxt 已移除)');
+ok(html.indexOf('id="plpay"') >= 0 && html.indexOf('data-pay="adult"') >= 0 && html.indexOf('data-pay="student"') >= 0 && html.indexOf('data-pay="senior"') >= 0, '支付方式选择控件 #plpay 含成人卡/学生·60-69/70+ 选项');
+ok(html.indexOf('function fareFor') >= 0 && html.indexOf('TRANSFER_WINDOW=90') >= 0, 'fareFor 与 90 分钟换乘窗口已注入页面');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -80,6 +80,11 @@ CSS = '''
  .tag.walk{background:#1d3a2a;color:#a5f6c8;border:1px solid #3a7c5a}
  .tag.crowd{background:#3a1d33;color:#f6a5e0;border:1px solid #7c3a6a}
  .tag.rec{background:#243a1d;color:#cdf6a5;border:1px solid #4f7c3a}
+ .itwait{display:flex;align-items:center;gap:6px;font-size:11px;color:#a5c8f6;margin:1px 0 1px 4px;padding:2px 0 2px 9px;border-left:2px dashed #3a5a7c;line-height:1.45}
+ .itwait.risk{color:#f6a5a5;border-left-color:#7c3a3a}
+ .itwait .mut{color:#7f8db8}
+ .plpaynote{font-size:10.5px;color:#7f8db8;line-height:1.55;margin:5px 0 0}
+ .plpaynote b{color:#9fe8c8}
  #plplay{border-top:1px solid #2a2347;background:#0e1430;padding:9px 12px;display:none}
  #plplay.on{display:block}
  .plprow{display:flex;align-items:center;gap:8px}
@@ -116,6 +121,11 @@ HTML = '''
    <label class="plchk"><input id="plgamble" type="checkbox"> 允许「赌一把」紧换乘（后车可能趁前车等灯追上，有错过风险）</label>
    <div class="plrow" id="plgamblerow" style="display:none;margin-top:6px"><label>赌窗口</label><input id="plgamblemin" type="range" min="1" max="6" step="1" value="3"><b id="plgambleminv">3</b><span style="color:#6f7aa8;font-size:11px">分</span></div>
    <label class="plchk" style="margin-top:6px"><input id="plorwalk" type="checkbox" checked> 允许出发/到达端步行接驳（扩大可达范围）</label>
+   <div class="pllabel" style="margin-top:12px">票价 · 支付方式（南京公交换乘优惠）</div>
+   <div class="plchips" id="plpay">
+     <button data-pay="cash" class="on">现金/乘车码</button><button data-pay="adult">成人交通卡</button><button data-pay="student">学生·60-69</button><button data-pay="senior">70+·残疾</button>
+   </div>
+   <div class="plpaynote" id="plpaynote"></div>
   </div>
   <button class="plgo" id="plgo">🔍 规划路线</button>
   <div class="plnote">基于<b>现实模式</b>（含发车延误、红灯、堵车、停站波动的确定性随机）计算到站时刻，与全城模拟一致。步行以直线距离 ÷ 4.5 km/h 估算（静态地图不含路网导航）。</div>
@@ -146,6 +156,7 @@ JS = r'''
   function planOD(O,D,T0,opt){ opt=opt||defOpt(); var c=directOptions(O,D,T0,opt).concat(transferOptions(O,D,T0,opt)); var dj=dijkstra(O,D,T0,opt); if(dj)c.push(dj); return dedupSort(c,opt); }
   globalThis.__planner={defOpt:defOpt,planOD:planOD,directOptions:directOptions,transferOptions:transferOptions,dijkstra:dijkstra,dedupSort:dedupSort,mkItin:mkItin,arrMat:arrMat,buildWalk:buildWalk,walkList:walkList,clearArrCache:clearArrCache,stC:stC,dirStops:dirStops,WALK_MPM:WALK_MPM,BOARD_BUF:BOARD_BUF,
     DATA:DATA,SCHED:SCHED,posAt:posAt,planFor:planFor,paxPlan:paxPlan,pt:pt,distM:distM,fmtT:fmtT,parseClock:parseClock,setReal:setReal,setDayType:setDayType,capacity:capacity,nodeType:nodeType,crowdTier:crowdTier,crowdColor:crowdColor,
+    fareFor:fareFor,fmtFare:fmtFare,get PAY_METHODS(){return PAY_METHODS},get BASE_FARE(){return BASE_FARE},get TRANSFER_WINDOW(){return TRANSFER_WINDOW},get TRANSFER_CREDIT(){return TRANSFER_CREDIT},get PAY(){return PAY},set PAY(v){PAY=v},
     get REAL(){return REAL},get DAYTYPE(){return DAYTYPE},get SIM(){return SIM}};
 
   function stC(nm){ var s=DATA.stops[nm]; return s?[s.lat,s.lng]:null; }
@@ -208,6 +219,32 @@ JS = r'''
     return {legs:legs,start:T0,end:end,total:end-T0,rides:rides,transfers:transfers,walkM:walkM,walkT:walkT,
       waits:waits,maxRatio:maxRatio,fare:2*rides,flags:flags,tStop:tStop,tIdx:tIdx,tHub:tHub,tag:tag||null,
       sig:legs.map(function(l){return l.type==='ride'?(l.rid+'|'+l.di+'|'+l.k+'|'+l.fromIdx+'|'+l.toIdx):('w'+l.from+'>'+l.to);}).join(';')};
+  }
+
+  // ---------- fare / payment-method discounts (南京公交) ----------
+  // 基础票价 ¥2/程（主城 2 元线）。支付方式决定折扣率，以及"自首次刷卡起 90 分钟内公交换公交"的
+  // 定额换乘立减 ¥1.6：现金与支付宝/微信/公交地铁 App 乘车码不享换乘优惠；金陵通/市民卡成人卡公交
+  // 8 折（¥1.6/程）；学生卡与 60–69 岁老人卡半价（¥1/程）——两者折扣后票价 ≤ ¥1.6，故换乘立减后第 2
+  // 程起免费；70 岁以上敬老卡 / 残疾人卡全程免票。it.fare 仍保留为现金基准价（2×程数），折扣在渲染时按所选支付方式计算。
+  var BASE_FARE=2, TRANSFER_WINDOW=90, TRANSFER_CREDIT=1.6;
+  var PAY_METHODS={
+    cash:   {label:'现金/乘车码', rate:1.0, credit:0,             note:'现金购票与支付宝/微信/公交地铁 App 乘车码：¥2/程，<b>不享</b>换乘优惠。'},
+    adult:  {label:'成人交通卡', rate:0.8, credit:TRANSFER_CREDIT, note:'成人交通卡（金陵通/市民卡）：公交 <b>8 折</b>（¥1.6/程）；自首次刷卡起 <b>90 分钟内</b>公交换公交 <b>立减 ¥1.6</b> → 第 2 程起免费。'},
+    student:{label:'学生·60-69', rate:0.5, credit:TRANSFER_CREDIT, note:'学生卡 / 60–69 岁老人卡：公交 <b>半价</b>（¥1/程）；90 分钟内换乘 <b>立减 ¥1.6</b> → 第 2 程起免费。'},
+    senior: {label:'70+·残疾',   rate:0.0, credit:0,              note:'70 岁以上敬老卡 / 残疾人卡：公交 <b>全程免票</b>（¥0）。'}
+  };
+  function fmtFare(v){ v=Math.round(v*10)/10; return '¥'+(v%1===0?v.toFixed(0):v.toFixed(1)); }
+  function fareFor(it,methodKey){
+    var m=PAY_METHODS[methodKey]||PAY_METHODS.cash;
+    if(m.rate<=0) return 0;
+    var firstBoard=null,total=0;
+    for(var i=0;i<it.legs.length;i++){ var lg=it.legs[i]; if(lg.type!=='ride')continue;
+      if(firstBoard===null)firstBoard=lg.board;
+      var base=BASE_FARE*m.rate;
+      var credit=(m.credit>0&&lg.board>firstBoard+1e-9&&lg.board<=firstBoard+TRANSFER_WINDOW)?m.credit:0;
+      total+=Math.max(0,base-credit);
+    }
+    return Math.round(total*10)/10;
   }
 
   // ---------- searches ----------
@@ -344,6 +381,13 @@ JS = r'''
     }
     return '<div class="itlg"><span class="dot" style="background:#6f7aa8"></span><span class="tx mut">🚶 步行 '+Math.round(lg.dm)+' m（约'+Math.max(1,Math.round(lg.wm))+'分）'+lg.from+'→'+lg.to+'</span></div>';
   }
+  // 候车连接条：直接显示在两段线路之间（首段前为起点候车，其后为换乘候车），不足 1 分则不显示
+  function waitNodeHTML(lg,isFirst){
+    var w=lg.wait||0,neg=w<-1e-6,mins=Math.abs(Math.round(w));
+    if(neg) return '<div class="itwait risk">⚠ 紧换乘：前车到站后 '+mins+' 分内须赶上后车（有错过风险）</div>';
+    if(mins<1) return '';
+    return '<div class="itwait">🚏 在 '+lg.from+(isFirst?' 候车 ':' 换乘候车 ')+mins+' 分</div>';
+  }
   function flagTags(it){
     var h='';
     if(it.tag==='direct')h+='<span class="tag rec">直达</span>';
@@ -355,13 +399,15 @@ JS = r'''
   function renderResults(){
     var box=document.getElementById('plres'); document.getElementById('plreslabel').textContent='方案（'+RESULTS.length+'）';
     box.innerHTML=RESULTS.map(function(it,idx){
-      var waitTxt=it.waits.length?it.waits.map(function(w){return w<0?'紧'+Math.abs(Math.round(w))+'分':('候'+Math.round(w)+'分');}).join(' · '):'';
-      var legsHTML=it.legs.map(legLineHTML).join('');
+      var legsHTML='',rideIdx=0;
+      it.legs.forEach(function(lg){ if(lg.type==='ride'){ legsHTML+=waitNodeHTML(lg,rideIdx===0); rideIdx++; } legsHTML+=legLineHTML(lg); });
+      var totalWait=0; it.waits.forEach(function(w){ if(w>0)totalWait+=w; }); totalWait=Math.round(totalWait);
+      var fareTxt=fmtFare(fareFor(it,PAY));
       return '<div class="itcard" data-i="'+idx+'"><div class="ittop"><span class="ittime">'+fmtDur(it.total)+'</span>'+
         '<span class="itarr">'+fmtT(it.end)+' 到</span>'+
-        '<span class="itmeta">'+it.transfers+'次换乘<br>¥'+it.fare+(it.walkM>0?' · 步'+Math.round(it.walkM)+'m':'')+'</span></div>'+
+        '<span class="itmeta">'+it.transfers+'次换乘<br>'+fareTxt+(it.walkM>0?' · 步'+Math.round(it.walkM)+'m':'')+'</span></div>'+
         '<div class="itlegs">'+legsHTML+'</div>'+
-        '<div style="margin-top:6px;font-size:11px;color:#8b96c4">'+(waitTxt?'换乘 '+waitTxt:'')+(it.tStop&&it.transfers>0?(' · 换乘站 '+it.tStop+'（'+it.tHub+'线）'):'')+flagTags(it)+'</div></div>';
+        '<div style="margin-top:6px;font-size:11px;color:#8b96c4">'+(it.rides>0?'总候车 '+totalWait+' 分':'')+(it.tStop&&it.transfers>0?(' · 换乘站 '+it.tStop+'（'+it.tHub+'线）'):'')+flagTags(it)+'</div></div>';
     }).join('');
     box.querySelectorAll('.itcard').forEach(function(c){ c.onclick=function(){ selectItin(+c.dataset.i); }; });
   }
@@ -426,7 +472,7 @@ JS = r'''
       html='<span class="big"><span style="color:'+rr.color+'">🚌 '+rr.label+'</span> '+destName(lg.rid,lg.di)+'</span> · 下一站 '+nxt+'<br><span class="sub">'+fmtT(T)+' · 车载 <span class="plcrowd" style="background:'+ci.color+'"></span>'+occ+'/'+cap+'（'+ci.label+'）· 全程 '+fmtDur(T-it.start)+' / '+fmtDur(it.total)+'</span>';
       m.setIcon(L.divIcon({className:'jmark',iconSize:[26,26],iconAnchor:[13,13],html:'<div style="font-size:20px;line-height:26px;text-align:center;filter:drop-shadow(0 2px 3px #000)">🚌</div>'}));
     } else { var c2=stC(p.at); if(c2)m.setLatLng(pt(c2[0],c2[1]));
-      html='<span class="big">🏁 已到达 '+p.at+'</span><br><span class="sub">'+fmtT(it.end)+' · 全程 '+fmtDur(it.total)+' · ¥'+it.fare+'</span>';
+      html='<span class="big">🏁 已到达 '+p.at+'</span><br><span class="sub">'+fmtT(it.end)+' · 全程 '+fmtDur(it.total)+' · '+fmtFare(fareFor(it,PAY))+'</span>';
       m.setIcon(L.divIcon({className:'jmark',iconSize:[26,26],iconAnchor:[13,13],html:'<div style="font-size:22px;line-height:26px;text-align:center;filter:drop-shadow(0 2px 3px #000)">🏁</div>'}));
     }
     st.innerHTML=html;
@@ -448,9 +494,16 @@ JS = r'''
 
   // ---------- controls ----------
   var PREF='fast';
+  var PAY='cash';
   var STOP_NAMES=Object.keys(DATA.stops).sort();
   document.querySelectorAll('#plday button').forEach(function(b){ b.onclick=function(){ document.querySelectorAll('#plday button').forEach(function(x){x.classList.remove('on');}); b.classList.add('on'); if(typeof setDayType==='function')setDayType(b.dataset.dt); clearArrCache(); if(RESULTS.length)plan(); }; });
   document.querySelectorAll('#plpref button').forEach(function(b){ b.onclick=function(){ document.querySelectorAll('#plpref button').forEach(function(x){x.classList.remove('on');}); b.classList.add('on'); PREF=b.dataset.pf; if(RESULTS.length){ RESULTS=dedupSort(RESULTS.slice(),{pref:PREF}); renderResults(); selectItin(0);} }; });
+  function updatePayNote(){ var el=document.getElementById('plpaynote'); if(el)el.innerHTML=(PAY_METHODS[PAY]||PAY_METHODS.cash).note; }
+  // 切换支付方式只重算票价、不重新规划：保留当前选中方案与回放进度
+  function refreshFares(){ if(!RESULTS.length)return; var keep=SEL; renderResults();
+    if(keep>=0&&keep<RESULTS.length){ document.querySelectorAll('#plres .itcard').forEach(function(c){ c.classList.toggle('sel',+c.dataset.i===keep); }); if(JT)renderJourney(); } }
+  document.querySelectorAll('#plpay button').forEach(function(b){ b.onclick=function(){ document.querySelectorAll('#plpay button').forEach(function(x){x.classList.remove('on');}); b.classList.add('on'); PAY=b.dataset.pay; updatePayNote(); refreshFares(); }; });
+  updatePayNote();
   function bindRange(id,vid){ var e=document.getElementById(id),v=document.getElementById(vid); e.oninput=function(){ v.textContent=e.value; }; }
   bindRange('plwalk','plwalkv'); bindRange('plwait','plwaitv'); bindRange('pltotal','pltotalv'); bindRange('plgamblemin','plgambleminv');
   document.getElementById('plgamble').onchange=function(e){ document.getElementById('plgamblerow').style.display=e.target.checked?'flex':'none'; };
