@@ -12,4 +12,5 @@ data/p[0-9].json
 data/bd_y1*.json
 data/8684_y1.html
 data/*.log
-data/*_log.txtdist/
+data/*_log.txt
+dist/
