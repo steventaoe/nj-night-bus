@@ -14,6 +14,7 @@ for i, rid in enumerate(ys):
     COLORS[rid] = hsl((i * 137.508 + 15) % 360, 72 if i % 3 else 62, 60 if i % 2 else 52)
 COLORS['SS1'] = '#f8fafc'
 COLORS['SS2'] = '#fbbf24'
+COLORS['SS3'] = '#38bdf8'
 subs = sorted(r['id'] for r in net['routes'] if not r['id'].startswith(('Y', 'SS')))
 for i, rid in enumerate(subs):
     COLORS[rid] = hsl((i * 47 + 190) % 360, 70, 58)
@@ -511,8 +512,8 @@ html = '''<!DOCTYPE html>
 <aside id="side">
  <button id="sideclose" title="关闭线路栏">✕</button>
  <h1>南京夜间公交 · 真实地图</h1>
- <div class="sub">__NROUTES__条线路 · __NSTOPS__站 · 截至2026-11-20<br>
- 走向与站点来自百度地图（2026-07更新）。高德底图使用GCJ02坐标（JS实时转换），OSM底图使用WGS84。</div>
+ <div class="sub">__NROUTES__条线路 · __NSTOPS__站 · 截至2026-12-14<br>
+ 走向与站点来自百度地图（2026-07更新）；守时3号线取自高德公交线路接口（2026-12收录）。高德底图使用GCJ02坐标（JS实时转换），OSM底图使用WGS84。</div>
  <div class="ctl">
   <label><input type="checkbox" id="bothdir" checked> 显示对向走向</label>
   <label><input type="checkbox" id="owmark" checked> 单向站标记</label>
@@ -584,7 +585,7 @@ html = '''<!DOCTYPE html>
    </div>
    <div class="hsec">
     <h3>客流日型与地铁接驳</h3>
-    <p>现实模式下底部 <b>🗓 工作日 / 周末 / 节假日</b> 按钮可切换客流日型（理论模式下禁用）。日型影响两方面：① <b>线路客流</b>——夫子庙/新街口/奥体等夜生活·景区线（Y1/Y2/Y7）周末、节假日（灯会/国庆）客流显著放大，工作日偏空；铁路·地铁接驳线（Y3/Y8/Y13/Y16/Y23/Y34/SS1/SS2）平日稀疏，春运/五一返程高峰放大（注：春节假期本身反而近空）；其余普通线节假日略降。② <b>地铁运营时刻</b>——工作日城区末班约 23:30、周五周六延时约 00:15、节假日约 00:45（南京南可达 01:00），首班约 05:45。</p>
+    <p>现实模式下底部 <b>🗓 工作日 / 周末 / 节假日</b> 按钮可切换客流日型（理论模式下禁用）。日型影响两方面：① <b>线路客流</b>——夫子庙/新街口/奥体等夜生活·景区线（Y1/Y2/Y7）周末、节假日（灯会/国庆）客流显著放大，工作日偏空；铁路·地铁接驳线（Y3/Y8/Y13/Y16/Y23/Y34/SS1/SS2/SS3）平日稀疏，春运/五一返程高峰放大（注：春节假期本身反而近空）；其余普通线节假日略降。② <b>地铁运营时刻</b>——工作日城区末班约 23:30、周五周六延时约 00:15、节假日约 00:45（南京南可达 01:00），首班约 05:45。</p>
     <p>对<b>地铁沿线/可近距离换乘的站点</b>（按站名匹配南京地铁 263 站，约 250 个公交站命中），停站需求随时段微调：<b>地铁运营中</b>二者争抢客流，公交停站偏短（×0.7）；<b>末班地铁刚结束</b>后约 90 分钟内，末班地铁客流涌入接驳换乘，停站显著加长（峰值约 1.8×，随时间衰减）；深夜地铁停运且接驳潮退去后回归常态。日型越晚收班，接驳高峰越后移。S 线（宁天/宁溧/宁高/机场等）收班更早，接驳潮相应提前。</p>
     <p>站名匹配为<b>近似</b>（与信号灯几何推断同理），并非逐一实地测距；如需精确可接入真实站点坐标/OD 客流。模型预留了客流模拟接口 <code>setFlowModel(fn)</code>：注入 <code>fn(站名, 线路, 到站时刻, 日型)→负载</code> 即可用实测客流覆盖参数化需求。</p>
    </div>
@@ -612,7 +613,7 @@ html = '''<!DOCTYPE html>
    </div>
    <div class="hsec">
     <h3>守时公交与线路备注</h3>
-    <p>守时1号线：泰冯路地铁站西 23:10 发车接驳 S8 末班（21:40 方州广场东回送）；守时2号线：月苑南路 23:20–00:20 / 迈皋桥东 23:40–00:40 接驳 1 号线末班。</p>
+    <p>守时1号线：泰冯路地铁站西 23:10 发车接驳 S8 末班（21:40 方州广场东回送）；守时2号线：月苑南路 23:20–00:20 / 迈皋桥东 23:40–00:40 接驳 1 号线末班；守时3号线：马群 24:00 单向发车接驳 2 号线 / S6 号线末班，至银亿东城（2026-12-08 开通，19 站约 8.6 km，白天为 179 路）。</p>
     <p>Y6/Y9/Y14/Y15/Y18/Y19/Y20 已撤销；Y4/Y17/Y21 存在区间车（对向起讫站不同）；Y30/Y41 末班早于午夜。__SUBNOTE__</p>
    </div>
    <div class="hsec">
@@ -826,7 +827,7 @@ const METRO_HOURS = __METRO_HOURS__;
 // sparse, 春运/五一返程 peaks, but empty during 春节假期本身); local = everything else.
 const DAY_CLASS = {
   tourist: ['Y1','Y2','Y7'],
-  feeder: ['Y3','Y8','Y13','Y16','Y23','Y34','SS1','SS2']
+  feeder: ['Y3','Y8','Y13','Y16','Y23','Y34','SS1','SS2','SS3']
 };
 const DAY_CLS = {}; for (const c in DAY_CLASS) for (const r of DAY_CLASS[c]) DAY_CLS[r] = c;
 function dayClass(rid){ return DAY_CLS[rid] || 'local'; }

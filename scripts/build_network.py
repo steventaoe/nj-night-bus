@@ -22,7 +22,9 @@ def route_key(ln):
     m = re.match(r'高淳(80\d)路', nm)
     if m: return 'GC' + m.group(1)
     if '守时' in raw:
-        return 'SS2' if '2号线' in raw or '2号线' in ln['name'] else 'SS1'
+        if '3号线' in raw or '3号线' in nm: return 'SS3'
+        if '2号线' in raw or '2号线' in nm: return 'SS2'
+        return 'SS1'
     return None  # 502 / 502高峰巴士 / 高淳定时公交 (daytime services)
 
 def parse_endpoints(name):
@@ -103,6 +105,7 @@ for k in sorted(routes, key=route_sort_key):
         r['oneway'] = []
     r['label'] = ('守时公交1号线' if k == 'SS1' else
                   '守时公交2号线' if k == 'SS2' else
+                  '守时公交3号线' if k == 'SS3' else
                   '溧水' + k[2:] + '路' if k.startswith('LS') else
                   '高淳' + k[2:] + '路' if k.startswith('GC') else k + '路')
     out_routes.append(r)
@@ -122,9 +125,11 @@ for name, e in stops.items():
     del e['lngs']; del e['lats']
 
 network = {
-    'city': '南京', 'asof': '2026-11-20',
-    'source': '百度地图网页版公交数据（2026-07更新）+ 南京公交集团公告核对',
+    'city': '南京', 'asof': '2026-12-14',
+    'source': '百度地图网页版公交数据（2026-07更新）+ 高德公交线路接口（守时公交3号线，2026-12收录）'
+              '+ 南京公交集团公告核对',
     'note': 'Y6/Y9/Y14/Y15/Y18/Y19/Y20已撤销；502路白天常规线不计入，夜间服务由守时公交1号线承担；'
+            '守时公交3号线（马群→银亿东城）2026-12-08 24:00开通，单向每日一班，白天为179路；'
             '溧水Y1/Y2/Y5路夜间、高淳801/802/803路为郊区夜间/晚间线路（高淳定时公交为白天线，不计入）',
     'routes': out_routes, 'stops': stops,
 }

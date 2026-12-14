@@ -21,6 +21,7 @@ for i, rid in enumerate(sorted(Y_IDS, key=lambda s: int(s[1:]))):
     COLORS[rid] = hsl(h, s, l)
 COLORS['SS1'] = '#f8fafc'   # 守时1号线: white (night flagship)
 COLORS['SS2'] = '#fbbf24'   # 守时2号线: amber
+COLORS['SS3'] = '#38bdf8'   # 守时3号线: sky
 
 # ---------- projection ----------
 LNG0, LAT0 = 118.78, 32.06
@@ -254,7 +255,7 @@ for k, rset in edges.items():
         off = edge_route_off[(k, rid)]
         op = offset_pts(pts, off)
         d = ' '.join(f'{X(x):.1f},{Y(y):.1f}' for x, y in op)
-        dash = ' stroke-dasharray="7 4"' if rid in ('SS1', 'SS2') else ''
+        dash = ' stroke-dasharray="7 4"' if rid in ('SS1', 'SS2', 'SS3') else ''
         svg.append(f'<polyline class="edge r-{rid}" points="{d}" fill="none" stroke="{COLORS[rid]}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round"{dash}/>')
 svg.append('</g>')
 
@@ -415,6 +416,8 @@ for r in routes:
         ends = '泰冯路地铁站西 ⇌ 方州广场东'
     elif rid == 'SS2':
         ends = '迈皋桥东 ⇌ 月苑南路'
+    elif rid == 'SS3':
+        ends = '马群 → 银亿东城（单向）'
     else:
         ends = f"{d0['from']} ⇌ {d0['to']}"
     times = ' / '.join(dict.fromkeys(fmt_time(d) for d in r['directions']))

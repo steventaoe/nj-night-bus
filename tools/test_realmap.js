@@ -104,7 +104,7 @@ const __initSpeed = T.SIM.speed, __initGear = T.gearIdx;
 // 1. sidebar chips
 const nRoutes = T.DATA.routes.length;
 const chips = created.filter(e => e.className === 'chip');
-ok(chips.length === nRoutes && nRoutes === 43, '43 chips, got ' + chips.length);
+ok(chips.length === nRoutes && nRoutes === 44, '44 chips, got ' + chips.length);
 let sameEnds = 0;
 for (const c of chips) {
   const m = c.innerHTML.match(/<span class="ends">([^<]+)<\/span>/);
@@ -116,7 +116,7 @@ ok(sameEnds === 0, 'no chip shows identical endpoints');
 
 // 2. schedule integrity (incl. new km fields)
 const dirs = Object.keys(T.SCHED.dirs);
-ok(dirs.length === 86, '86 dirs, got ' + dirs.length);
+ok(dirs.length === 87, '87 dirs, got ' + dirs.length);
 let badMono = 0, badStopT = 0, badKm = 0;
 for (const k of dirs) {
   const v = T.SCHED.dirs[k];
