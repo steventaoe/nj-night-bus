@@ -128,7 +128,7 @@ HTML = '''
    <div class="plpaynote" id="plpaynote"></div>
   </div>
   <button class="plgo" id="plgo">🔍 规划路线</button>
-  <div class="plnote">基于<b>现实模式</b>（含发车延误、红灯、堵车、停站波动的确定性随机）计算到站时刻，与全城模拟一致。步行以直线距离 ÷ 4.5 km/h 估算（静态地图不含路网导航）。</div>
+  <div class="plnote">基于<b>现实模式</b>（含发车延误、红灯、堵车、停站波动的确定性随机）计算到站时刻，与全城模拟一致。步行以直线距离 ÷ 4.5 km/h 估算（静态地图不含路网导航），并按<b>实际下车站台 → 实际上车站台</b>计距——同名站点的上下行站台可能相距数百米。</div>
   <div id="plmsg"></div>
   <div class="plsec" style="margin-top:12px"><div class="pllabel" id="plreslabel">方案</div><div id="plres"></div></div>
  </div>
@@ -147,7 +147,6 @@ JS = r'''
   try{ if(typeof setReal==='function') setReal(true); }catch(e){}
   SIM.playing=false;
 
-  var WALK_MPM=75;            // 4.5 km/h straight-line
   var BOARD_BUF=0.5;          // minutes needed to board / same-stop transfer
   var arrCache=new Map(), walkNb=null, planLayer=null, baseDimmed=false;
   var RESULTS=[], SEL=-1, JT=null, pLast=0;
@@ -155,11 +154,12 @@ JS = r'''
   function defOpt(o){ o=o||{}; return {maxWalkMin:(o.maxWalkMin!=null?o.maxWalkMin:15),maxTransferWait:(o.maxTransferWait!=null?o.maxTransferWait:30),maxTotal:(o.maxTotal!=null?o.maxTotal:150),gamble:!!o.gamble,gambleMin:(o.gambleMin!=null?o.gambleMin:3),orWalk:(o.orWalk!==false),pref:(o.pref||'fast')}; }
   function planOD(O,D,T0,opt){ opt=opt||defOpt(); var c=directOptions(O,D,T0,opt).concat(transferOptions(O,D,T0,opt)); var dj=dijkstra(O,D,T0,opt); if(dj)c.push(dj); return dedupSort(c,opt); }
   globalThis.__planner={defOpt:defOpt,planOD:planOD,directOptions:directOptions,transferOptions:transferOptions,dijkstra:dijkstra,dedupSort:dedupSort,mkItin:mkItin,arrMat:arrMat,buildWalk:buildWalk,walkList:walkList,clearArrCache:clearArrCache,stC:stC,dirStops:dirStops,WALK_MPM:WALK_MPM,BOARD_BUF:BOARD_BUF,
+    repairWalks:repairWalks,pfPairMin:pfPairMin,pfsOf:pfsOf,pfFor:pfFor,stCoord:stCoord,pfWalk:pfWalk,pfMinDist:pfMinDist,
     DATA:DATA,SCHED:SCHED,posAt:posAt,planFor:planFor,paxPlan:paxPlan,pt:pt,distM:distM,fmtT:fmtT,parseClock:parseClock,setReal:setReal,setDayType:setDayType,capacity:capacity,nodeType:nodeType,crowdTier:crowdTier,crowdColor:crowdColor,
     fareFor:fareFor,fmtFare:fmtFare,get PAY_METHODS(){return PAY_METHODS},get BASE_FARE(){return BASE_FARE},get TRANSFER_WINDOW(){return TRANSFER_WINDOW},get TRANSFER_CREDIT(){return TRANSFER_CREDIT},get PAY(){return PAY},set PAY(v){PAY=v},
     get REAL(){return REAL},get DAYTYPE(){return DAYTYPE},get SIM(){return SIM}};
 
-  function stC(nm){ var s=DATA.stops[nm]; return s?[s.lat,s.lng]:null; }
+  function stC(nm,rid,di){ return stCoord(nm,rid,di); }
   function dirStops(rid,di){ var v=SCHED.dirs[rid+'|'+di]; var r=DATA.routes.find(function(x){return x.id===rid;}); return (v&&v.names)||(r?r.dirs[di].stops:[]); }
   function routeOf(rid){ return DATA.routes.find(function(x){return x.id===rid;}); }
   function arrMat(rid,di){
@@ -174,15 +174,29 @@ JS = r'''
     arrCache.set(key,M); return M;
   }
   function clearArrCache(){ arrCache.clear(); }
+  // Nearest platform-to-platform distance between two stop names. Nearest <= serving, so
+  // using it as the edge cost keeps the candidate set a superset of the walkable one;
+  // repairWalks() then charges the platforms the rides actually use.
+  function pfPairMin(nmA,nmB){ var A=pfsOf(nmA),B=pfsOf(nmB),best=Infinity;
+    for(var i=0;i<A.length;i++)for(var j=0;j<B.length;j++){
+      var d=distM([A[i].lat,A[i].lng],[B[j].lat,B[j].lng]); if(d<best)best=d; }
+    return best; }
   function buildWalk(){
     if(walkNb) return walkNb;
-    var names=Object.keys(DATA.stops), co=names.map(function(nm){return DATA.stops[nm];});
+    var names=Object.keys(DATA.stops);
     var RMAX=1600, dLat=RMAX/111000, dLng=RMAX/(111000*Math.cos(32*Math.PI/180));
+    // bbox over *all* platforms of a name: pruning on the primary platform alone would
+    // drop pairs whose nearest platforms are within RMAX.
+    var bb=names.map(function(nm){ var L=pfsOf(nm),a=Infinity,b=-Infinity,c=Infinity,d=-Infinity;
+      for(var i=0;i<L.length;i++){ if(L[i].lat<a)a=L[i].lat; if(L[i].lat>b)b=L[i].lat;
+        if(L[i].lng<c)c=L[i].lng; if(L[i].lng>d)d=L[i].lng; }
+      return [a,b,c,d]; });
     walkNb=new Map();
-    for(var a=0;a<names.length;a++){ var ca=co[a], list=[];
-      for(var b=0;b<names.length;b++){ if(a===b)continue; var cb=co[b];
-        if(Math.abs(ca.lat-cb.lat)>dLat||Math.abs(ca.lng-cb.lng)>dLng)continue;
-        var d=distM([ca.lat,ca.lng],[cb.lat,cb.lng]); if(d<=RMAX) list.push([names[b],d/WALK_MPM,d]);
+    for(var a=0;a<names.length;a++){ var list=[];
+      for(var b=0;b<names.length;b++){ if(a===b)continue;
+        if(bb[a][0]-bb[b][1]>dLat||bb[b][0]-bb[a][1]>dLat)continue;
+        if(bb[a][2]-bb[b][3]>dLng||bb[b][2]-bb[a][3]>dLng)continue;
+        var d=pfPairMin(names[a],names[b]); if(d<=RMAX) list.push([names[b],d/WALK_MPM,d]);
       }
       list.sort(function(x,y){return x[1]-y[1];}); walkNb.set(names[a],list);
     }
@@ -195,7 +209,31 @@ JS = r'''
     if(typeof crowdTier==='function'){ try{ return {label:crowdTier(ratio),color:(typeof crowdColor==='function'?crowdColor(ratio):'#888')}; }catch(e){} }
     var lab=ratio<0.3?'舒适':ratio<0.7?'一般':'拥挤'; return {label:lab,color:ratio<0.3?'#4ade80':ratio<0.7?'#fbbf24':'#f87171'};
   }
-  function mkItin(legs,T0,tag){
+  // Walks are searched with optimistic nearest-platform distances, so every walk leg is
+  // re-measured here against the platforms the adjacent rides actually call at: alighting
+  // 新街口东 on one kerb and boarding the opposite direction is 370 m, not the 0 m a
+  // name-keyed search assumes. Returns null when the true walk exceeds maxWalkMin, or when
+  // it makes the already-picked departure uncatchable (unless gamble allows the shortfall).
+  function repairWalks(legs,opt){
+    var maxWalkMin=opt?opt.maxWalkMin:null,gamble=!!(opt&&opt.gamble),gmin=(opt&&opt.gambleMin)||3;
+    for(var i=0;i<legs.length;i++){ var lg=legs[i]; if(lg.type!=='walk')continue;
+      var pr=null,nx=null;
+      for(var a=i-1;a>=0;a--){ if(legs[a].type==='ride'){pr=legs[a];break;} }
+      for(var b=i+1;b<legs.length;b++){ if(legs[b].type==='ride'){nx=legs[b];break;} }
+      var from=pr?pfFor(pr.to,pr.rid,pr.di):pfsOf(lg.from)[0];
+      var to=nx?pfFor(nx.from,nx.rid,nx.di):pfsOf(lg.to)[0];
+      if(!from||!to)continue;
+      var dm=distM([from.lat,from.lng],[to.lat,to.lng]),wm=dm/WALK_MPM;
+      if(maxWalkMin!=null&&wm>maxWalkMin+1e-9)return null;
+      lg.dep=pr?pr.alight:lg.dep; lg.arr=lg.dep+wm; lg.dm=dm; lg.wm=wm;
+      // the search priced this walk optimistically, so the departure it picked may have gone
+      if(nx&&nx.board<lg.arr+BOARD_BUF){ if(!gamble)return null; if(lg.arr+BOARD_BUF-nx.board>gmin)return null; }
+      lg.fc=[from.lat,from.lng]; lg.tc=[to.lat,to.lng];   // for drawing the true path
+    }
+    return legs;
+  }
+  function mkItin(legs,T0,tag,opt){
+    legs=repairWalks(legs,opt); if(!legs)return null;
     var end=T0,walkM=0,walkT=0,waits=[],rides=0,maxRatio=0,flags=[],prev=T0;
     for(var li=0;li<legs.length;li++){ var lg=legs[li];
       if(lg.type==='walk'){ walkM+=lg.dm; walkT+=lg.wm; prev=lg.arr; end=lg.arr; }
@@ -272,27 +310,30 @@ JS = r'''
         var kA=-1; for(var k=0;k<MA.length;k++){ if(MA[k][iA]!=null&&MA[k][iA]>=Tat+BOARD_BUF){kA=k;break;} } if(kA<0)return;
         for(var xA=iA+1;xA<stopsA.length;xA++){ if(MA[kA][xA]==null)continue; var X=stopsA[xA],tX=MA[kA][xA]; if(tX>maxEnd)break;
           var legA={type:'ride',rid:ridA,di:diA,k:kA,fromIdx:iA,toIdx:xA,from:Os,to:X,board:MA[kA][iA],alight:tX};
-          var secs=[[X,0]]; var wl2=walkList(X,opt.maxWalkMin);
+          var secs=[[X,-1]]; var wl2=walkList(X,opt.maxWalkMin);
           for(var w2=0;w2<wl2.length&&w2<nbCap;w2++) secs.push([wl2[w2][0],wl2[w2][1]]);
           for(var si=0;si<secs.length;si++){
             var Ys=secs[si][0],wXY=secs[si][1],stY=DATA.stops[Ys]; if(!stY)continue;
-            var tAtY=tX+wXY, need=wXY>0?tAtY:tAtY+BOARD_BUF;
-            var midWalk = wXY>0?[{type:'walk',from:X,to:Ys,dep:tX,arr:tAtY,wm:wXY,dm:wXY*WALK_MPM}]:[];
             Object.keys(stY.routes).forEach(function(ridB){ stY.routes[ridB].forEach(function(diB){
               var stopsB=dirStops(ridB,diB),yB=stopsB.indexOf(Ys); if(yB<0)return;
+              // wXY<0 = same-name transfer: charge the real platform-to-platform walk
+              var wReal = wXY<0 ? (pfWalk(X,ridA,diA,Ys,ridB,diB)||0)/WALK_MPM : wXY;
+              if(wReal>opt.maxWalkMin)return;
+              var tAtY=tX+wReal, need=wReal>0?tAtY:tAtY+BOARD_BUF;
+              var midWalk = wReal>0?[{type:'walk',from:X,to:Ys,dep:tX,arr:tAtY,wm:wReal,dm:wReal*WALK_MPM}]:[];
               var dIdx=stopsB.indexOf(D); var endWalk=null, dB=-1;
               if(dIdx>yB){ dB=dIdx; }
-              else if(opt.orWalk){ for(var zi=yB+1;zi<stopsB.length;zi++){ var Z=stopsB[zi],wd=distM(stC(Z),stC(D))/WALK_MPM; if(wd<=opt.maxWalkMin){ dB=zi; endWalk=[Z,wd]; break; } } }
+              else if(opt.orWalk){ for(var zi=yB+1;zi<stopsB.length;zi++){ var Z=stopsB[zi],wd=pfMinDist(D,stC(Z))/WALK_MPM; if(wd<=opt.maxWalkMin){ dB=zi; endWalk=[Z,wd]; break; } } }
               if(dB<0)return; var MB=arrMat(ridB,diB); if(!MB)return;
               var kB=-1,gamble=false;
               for(var kk=0;kk<MB.length;kk++){ if(MB[kk][yB]==null||MB[kk][dB]==null)continue;
                 if(MB[kk][yB]>=need){kB=kk;break;}
                 if(opt.gamble&&MB[kk][yB]>=need-opt.gambleMin){kB=kk;gamble=true;break;} }
-              if(kB<0)return; var waitB=MB[kB][yB]-(tX+wXY);
+              if(kB<0)return; var waitB=MB[kB][yB]-(tX+wReal);
               if(waitB>opt.maxTransferWait)return; var alightB=MB[kB][dB]; if(alightB>maxEnd)return;
               var legs=preWalk.concat([legA]).concat(midWalk).concat([{type:'ride',rid:ridB,di:diB,k:kB,fromIdx:yB,toIdx:dB,from:Ys,to:stopsB[dB],board:MB[kB][yB],alight:alightB}]);
               if(endWalk){ var Z2=endWalk[0],wm2=endWalk[1]; legs.push({type:'walk',from:Z2,to:D,dep:alightB,arr:alightB+wm2,wm:wm2,dm:wm2*WALK_MPM}); }
-              var it=mkItin(legs,T0,gamble?'gamble':'transfer'); res.push(it);
+              var it=mkItin(legs,T0,gamble?'gamble':'transfer',opt); if(it)res.push(it);
             }); });
           }
         }
@@ -325,7 +366,7 @@ JS = r'''
     var legs=[],cur=D,guard2=0;
     while(cur&&cur!==O&&guard2++<50){ var b=best.get(cur); if(!b||!b.leg)break; legs.unshift(b.leg); cur=b.leg.from; }
     if(cur!==O)return null;
-    return mkItin(legs,T0,'dijkstra');
+    return mkItin(legs,T0,'dijkstra',opt);
   }
 
   function dedupSort(list,opt){
@@ -431,7 +472,7 @@ JS = r'''
     it.legs.forEach(function(lg){
       if(lg.type==='ride'){ var r=routeOf(lg.rid),co=legCoords(lg.rid,lg.di,lg.fromIdx,lg.toIdx);
         if(co.length)L2.addLayer(L.polyline(co,{pane:'planPane',color:r.color,weight:7,opacity:0.95,lineJoin:'round'}));
-      }else{ var a=stC(lg.from),b=stC(lg.to); if(a&&b)L2.addLayer(L.polyline([pt(a[0],a[1]),pt(b[0],b[1])],{pane:'planPane',color:'#9aa4cf',weight:4,opacity:0.8,dashArray:'6 7'})); }
+      }else{ var a=lg.fc||stC(lg.from),b=lg.tc||stC(lg.to); if(a&&b)L2.addLayer(L.polyline([pt(a[0],a[1]),pt(b[0],b[1])],{pane:'planPane',color:'#9aa4cf',weight:4,opacity:0.8,dashArray:'6 7'})); }
     });
     // markers: origin / dest / transfers
     function pin(nm,color,txt){ var c=stC(nm); if(!c)return; var m=L.marker(pt(c[0],c[1]),{pane:'planPane',icon:L.divIcon({className:'jpin',iconSize:[18,18],iconAnchor:[9,9],html:'<div style="width:16px;height:16px;border-radius:50%;background:'+color+';border:2px solid #0b1020;box-shadow:0 0 0 2px '+color+'66"></div>'}),zIndexOffset:800}); m.bindTooltip(txt,{direction:'top',offset:[0,-10]}); L2.addLayer(m); }
@@ -447,7 +488,7 @@ JS = r'''
   function buildPhases(it){
     var ph=[],prev=it.start,cur=it.legs.length?it.legs[0].from:null;
     it.legs.forEach(function(lg){
-      if(lg.type==='walk'){ if(lg.dep>prev+0.05)ph.push({type:'wait',t0:prev,t1:lg.dep,at:cur}); ph.push({type:'walk',t0:lg.dep,t1:lg.arr,from:lg.from,to:lg.to}); prev=lg.arr; cur=lg.to; }
+      if(lg.type==='walk'){ if(lg.dep>prev+0.05)ph.push({type:'wait',t0:prev,t1:lg.dep,at:cur}); ph.push({type:'walk',t0:lg.dep,t1:lg.arr,from:lg.from,to:lg.to,fc:lg.fc,tc:lg.tc}); prev=lg.arr; cur=lg.to; }
       else{ if(lg.board>prev+0.05)ph.push({type:'wait',t0:prev,t1:lg.board,at:cur,rid:lg.rid,di:lg.di}); ph.push({type:'ride',t0:lg.board,t1:lg.alight,leg:lg}); prev=lg.alight; cur=lg.to; }
     });
     ph.push({type:'done',t0:prev,t1:prev+0.001,at:cur});
@@ -460,7 +501,7 @@ JS = r'''
     if(p.type==='wait'){ var c=stC(p.at); if(c)m.setLatLng(pt(c[0],c[1])); var r=p.rid?routeOf(p.rid):null;
       html='<span class="big">🚏 在 '+p.at+' 候车</span> · 还有 '+Math.max(0,Math.round(p.t1-T))+' 分'+(r?('，乘 <b style="color:'+r.color+'">'+r.label+'</b> '+destName(p.rid,p.di)):'')+'<br><span class="sub">'+fmtT(T)+' · 全程 '+fmtDur(T-it.start)+' / '+fmtDur(it.total)+'</span>';
       m.setIcon(L.divIcon({className:'jmark',iconSize:[26,26],iconAnchor:[13,13],html:'<div style="font-size:22px;line-height:26px;text-align:center;filter:drop-shadow(0 2px 3px #000)">🧍</div>'}));
-    } else if(p.type==='walk'){ var a=stC(p.from),b=stC(p.to),u=p.t1>p.t0?Math.max(0,Math.min(1,(T-p.t0)/(p.t1-p.t0))):1;
+    } else if(p.type==='walk'){ var a=p.fc||stC(p.from),b=p.tc||stC(p.to),u=p.t1>p.t0?Math.max(0,Math.min(1,(T-p.t0)/(p.t1-p.t0))):1;
       if(a&&b)m.setLatLng(pt(a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u));
       html='<span class="big">🚶 步行前往 '+p.to+'</span><br><span class="sub">'+fmtT(T)+' · 约 '+Math.round(u*100)+'% · 全程 '+fmtDur(T-it.start)+' / '+fmtDur(it.total)+'</span>';
       m.setIcon(L.divIcon({className:'jmark',iconSize:[26,26],iconAnchor:[13,13],html:'<div style="font-size:22px;line-height:26px;text-align:center;filter:drop-shadow(0 2px 3px #000)">🚶</div>'}));
@@ -573,7 +614,7 @@ JS = r'''
   function setHint(h){ if(plhint)plhint.innerHTML=h||''; }
   function disarmPick(){ pickTarget=null; if(pickBtn.from)pickBtn.from.classList.remove('armed'); if(pickBtn.to)pickBtn.to.classList.remove('armed'); try{map.getContainer().style.cursor='';}catch(e){} setHint(''); }
   function armPick(w){ if(pickTarget===w){ disarmPick(); return; } pickTarget=w; if(pickBtn.from)pickBtn.from.classList.toggle('armed',w==='from'); if(pickBtn.to)pickBtn.to.classList.toggle('armed',w==='to'); try{map.getContainer().style.cursor='crosshair';}catch(e){} setHint('📍 在地图上点击选择<b>'+(w==='from'?'出发':'目的')+'</b>位置…（Esc 取消）'); }
-  function nearestStop(lat,lng){ var best=null,bd=1e18; for(var i=0;i<STOP_NAMES.length;i++){ var nm=STOP_NAMES[i],c=stC(nm); if(!c)continue; var d=distM([lat,lng],c); if(d<bd){bd=d;best=nm;} } return best?{name:best,d:bd}:null; }
+  function nearestStop(lat,lng){ var best=null,bd=1e18; for(var i=0;i<STOP_NAMES.length;i++){ var nm=STOP_NAMES[i]; if(!DATA.stops[nm])continue; var d=pfMinDist(nm,[lat,lng]); if(d<bd){bd=d;best=nm;} } return best?{name:best,d:bd}:null; }
   map.on('click',function(e){
     if(!pickTarget)return;
     var w=(typeof toWgs==='function')?toWgs(e.latlng.lat,e.latlng.lng):[e.latlng.lat,e.latlng.lng];

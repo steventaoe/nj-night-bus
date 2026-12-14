@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Build final night-bus network dataset from crawled Baidu data."""
-import json, os, re, statistics
+import json, os, re, statistics, math
 from collections import defaultdict
 
 DATA = os.path.join(os.path.dirname(__file__), '..', 'data')
@@ -11,6 +11,40 @@ if os.path.exists(_sub):
 
 def norm_stop(name):
     return re.sub(r'\(\d+站台\)$', '', name).strip()
+
+def dist_m(a, b):
+    """Same haversine the pages use (gen_realmap.py distM), so thresholds agree."""
+    la1, lo1 = a; la2, lo2 = b
+    R = 6371000.0
+    dLa = math.radians(la2 - la1); dLo = math.radians(lo2 - lo1)
+    h = math.sin(dLa / 2) ** 2 + math.cos(math.radians(la1)) * math.cos(math.radians(la2)) * math.sin(dLo / 2) ** 2
+    return 2 * R * math.asin(min(1, math.sqrt(h)))
+
+# One physical platform = one boarding place. Same-name occurrences within this
+# radius are the same kerb; beyond it they are genuinely separate platforms that
+# a passenger must walk between (measured median 72 m, max 534 m across the net).
+PLATFORM_M = 25.0
+
+def cluster_platforms(pts):
+    """Greedy single-link clustering of (lat, lng, rid, di) into platforms."""
+    out = []
+    for lat, lng, rid, di in pts:
+        hit = None
+        for p in out:
+            if dist_m((lat, lng), (p['lat'], p['lng'])) <= PLATFORM_M:
+                hit = p; break
+        if hit is None:
+            out.append({'lat': lat, 'lng': lng, 'n': 1, 'uses': {rid: [di]}})
+        else:
+            hit['lat'] = (hit['lat'] * hit['n'] + lat) / (hit['n'] + 1)
+            hit['lng'] = (hit['lng'] * hit['n'] + lng) / (hit['n'] + 1)
+            hit['n'] += 1
+            hit['uses'].setdefault(rid, [])
+            if di not in hit['uses'][rid]:
+                hit['uses'][rid].append(di)
+    for p in out:
+        del p['n']
+    return out
 
 def route_key(ln):
     raw = ln.get('raw_name') or ln['name']
@@ -113,16 +147,27 @@ for k in sorted(routes, key=route_sort_key):
 # merged stop index
 stops = {}
 for r in out_routes:
-    for d in r['directions']:
+    for di, d in enumerate(r['directions']):
         for s in d['stops']:
-            e = stops.setdefault(s['name'], {'name': s['name'], 'lngs': [], 'lats': [], 'routes': {}})
+            e = stops.setdefault(s['name'], {'name': s['name'], 'lngs': [], 'lats': [],
+                                             'pts': [], 'routes': {}})
             e['lngs'].append(s['lng']); e['lats'].append(s['lat'])
+            e['pts'].append((s['lat'], s['lng'], r['id'], di))
             e['routes'].setdefault(r['id'], []).append(d['name'])
 for name, e in stops.items():
-    e['lng'] = statistics.mean(e['lngs']); e['lat'] = statistics.mean(e['lats'])
     e['n_routes'] = len(e['routes'])
     e['routes'] = {k: v for k, v in e['routes'].items()}
-    del e['lngs']; del e['lats']
+    pf = cluster_platforms(e['pts'])
+    pf.sort(key=lambda p: -sum(len(v) for v in p['uses'].values()))
+    # Index coordinate = the busiest real platform, not the mean of all platforms:
+    # a mean can land between two kerbs 500 m apart and serve neither.
+    e['lat'] = pf[0]['lat']; e['lng'] = pf[0]['lng']
+    if len(pf) > 1:
+        e['platforms'] = [{'lat': p['lat'], 'lng': p['lng'], 'uses': p['uses']} for p in pf]
+        e['n_platforms'] = len(pf)
+        e['spread_m'] = round(max(dist_m((a['lat'], a['lng']), (b['lat'], b['lng']))
+                                  for a in pf for b in pf), 1)
+    del e['lngs']; del e['lats']; del e['pts']
 
 network = {
     'city': '南京', 'asof': '2026-12-14',
@@ -132,6 +177,8 @@ network = {
             '守时公交3号线（马群→银亿东城）2026-12-08 24:00开通，单向每日一班，白天为179路；'
             '溧水Y1/Y2/Y5路夜间、高淳801/802/803路为郊区夜间/晚间线路（高淳定时公交为白天线，不计入）',
     'routes': out_routes, 'stops': stops,
+    'platform_model': '同名站点按 25 m 聚类为多个实体站台；stops[].platforms[].uses 记录各站台'
+                      '被哪些 rid|方向 使用，stops[].lat/lng 取使用班次最多的站台（而非全部站台的均值）',
 }
 json.dump(network, open(os.path.join(DATA, 'network.json'), 'w', encoding='utf-8'), ensure_ascii=False)
 
@@ -139,6 +186,13 @@ print('routes:', len(out_routes))
 print('directions:', sum(len(r['directions']) for r in out_routes))
 print('unique stops:', len(stops))
 print('interchange stops (>=2 routes):', sum(1 for e in stops.values() if e['n_routes'] >= 2))
+multi = [(n, e) for n, e in stops.items() if e.get('n_platforms', 1) > 1]
+sp = sorted(e['spread_m'] for _, e in multi)
+print('multi-platform stop names:', len(multi))
+if sp:
+    print('platform spread: median %.1f m p90 %.1f m max %.1f m'
+          % (statistics.median(sp), sp[int(len(sp) * 0.9)], sp[-1]))
+    print('worst:', [(n, e['spread_m']) for n, e in sorted(multi, key=lambda x: -x[1]['spread_m'])[:5]])
 ow = [(r['id'], len(r['oneway'])) for r in out_routes if r['oneway']]
 print('routes with oneway stops:', ow)
 print('issues:', issues[:10], '...' if len(issues) > 10 else '')

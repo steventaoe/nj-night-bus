@@ -112,8 +112,12 @@ function validate(it, O, D, T0, opt) {
     if (lg.type === 'walk' && prevType === 'walk') bad.push('consecutive walk legs (chain)');
     prevType = lg.type;
     if (lg.type === 'walk') {
-      const a = P.stC(lg.from), b = P.stC(lg.to);
+      // dm is measured between the platforms the adjacent rides actually call at, so the
+      // endpoints come from the leg itself; they must still be real platforms of the names.
+      const a = lg.fc || P.stC(lg.from), b = lg.tc || P.stC(lg.to);
       if (Math.abs(lg.dm - P.distM(a, b)) > 1.0) bad.push('walk dm!=dist');
+      if (!P.pfsOf(lg.from).some(p => Math.abs(p.lat - a[0]) < 1e-9 && Math.abs(p.lng - a[1]) < 1e-9)) bad.push('walk origin not a platform of from');
+      if (!P.pfsOf(lg.to).some(p => Math.abs(p.lat - b[0]) < 1e-9 && Math.abs(p.lng - b[1]) < 1e-9)) bad.push('walk target not a platform of to');
       if (Math.abs(lg.wm - lg.dm / P.WALK_MPM) > 1e-6) bad.push('walk wm!=dm/mpm');
       if (lg.dep < prevArr - 1e-6) bad.push('walk dep<prevArr (teleport)');
       if (Math.abs(lg.arr - (lg.dep + lg.wm)) > 1e-6) bad.push('walk arr!=dep+wm');
@@ -293,6 +297,57 @@ ok(html.indexOf('换乘候车') >= 0 && html.indexOf('总候车') >= 0, '渲染�
 ok(html.indexOf('waitTxt') < 0, '底部不再逐段罗列候车(waitTxt 已移除)');
 ok(html.indexOf('id="plpay"') >= 0 && html.indexOf('data-pay="adult"') >= 0 && html.indexOf('data-pay="student"') >= 0 && html.indexOf('data-pay="senior"') >= 0, '支付方式选择控件 #plpay 含成人卡/学生·60-69/70+ 选项');
 ok(html.indexOf('function fareFor') >= 0 && html.indexOf('TRANSFER_WINDOW=90') >= 0, 'fareFor 与 90 分钟换乘窗口已注入页面');
+
+// 17. 同名多站台：实体站台坐标、同名换乘步行与地图标记
+const pfOf = nm => P.pfsOf(nm);
+const allNames = Object.keys(P.DATA.stops);
+const multi = allNames.filter(nm => pfOf(nm).length > 1);
+ok(multi.length === 739, '739 个站名有 ≥2 个实体站台，got ' + multi.length);
+ok(pfOf('玉桥商业广场').length === 2, '玉桥商业广场 拆为 2 个站台');
+const yq = P.pfWalk('玉桥商业广场', 'Y32', 0, '玉桥商业广场', 'Y32', 1);
+ok(Math.abs(yq - 166.5) < 2, '玉桥商业广场 上下行站台相距 ~166.5 m，got ' + yq.toFixed(1));
+const njn = P.pfWalk('南京南站', 'Y8', 0, '南京南站', 'Y8', 1);
+ok(njn > 40 && njn < 50, '南京南站 Y8 到达/出发站台相距 ~44.8 m，got ' + njn.toFixed(1));
+ok(P.pfWalk('新街口东', 'Y1', 0, '新街口东', 'Y1', 1) > 350, '新街口东 上下行站台相距 >350 m');
+ok(Math.max(...multi.map(nm => P.DATA.stops[nm].spread)).toFixed(1) === '470.8', '最大站台间距 470.8 m（方山艺术营）');
+// index coordinate must be a real platform (the busiest one), never the mean of two kerbs
+let offPf = 0;
+for (const nm of allNames) { const c = P.stC(nm); if (!pfOf(nm).some(p => Math.abs(p.lat - c[0]) < 1e-9 && Math.abs(p.lng - c[1]) < 1e-9)) offPf++; }
+ok(offPf === 0, '站点索引坐标落在某个真实站台上（非均值），off=' + offPf);
+// stC(nm,rid,di) resolves to the platform that rid|di actually calls at
+let wrongPf = 0;
+for (const nm of allNames) { const s = P.DATA.stops[nm];
+  for (const rid in s.routes) for (const di of s.routes[rid]) {
+    const c = P.stC(nm, rid, di), p = P.pfFor(nm, rid, di);
+    if (!p || Math.abs(p.lat - c[0]) > 1e-9 || Math.abs(p.lng - c[1]) > 1e-9) wrongPf++;
+    else if (!p.uses[rid] || p.uses[rid].indexOf(di) < 0) wrongPf++;
+  } }
+ok(wrongPf === 0, 'stC(nm,rid,di) 命中该线路方向实际停靠的站台，bad=' + wrongPf);
+// walk graph costs are nearest-platform distances: a lower bound, so pruning keeps every
+// pair that any specific platform combination could reach (superset property)
+let lbBad = 0;
+for (const nm of allNames) { const L = P.walkList(nm, 20);
+  for (const e of L) { const nb = e[0], dmin = P.pfPairMin(nm, nb);
+    if (Math.abs(dmin - e[2]) > 1e-6) lbBad++;
+    const sa = P.DATA.stops[nm].routes, sb = P.DATA.stops[nb].routes;
+    for (const ra in sa) for (const da of sa[ra]) for (const rb in sb) for (const db of sb[rb]) {
+      const d = P.pfWalk(nm, ra, da, nb, rb, db);
+      if (d == null || d < dmin - 1e-6) lbBad++;
+    } } }
+ok(lbBad === 0, '步行图取最近站台下界，任意实际站台组合都不会更远，bad=' + lbBad);
+// every walk leg in every returned plan is platform-exact and never departs before alighting
+let zeroSameBad = 0;
+for (const [O, D] of pairs) for (const it of P.planOD(O, D, T0, opt)) {
+  let prevRide = null;
+  for (const lg of it.legs) {
+    if (lg.type === 'walk') {
+      if (lg.from === lg.to && pfOf(lg.from).length > 1 && !(lg.dm > 1)) zeroSameBad++;
+      if (prevRide && lg.dep < prevRide.alight - 1e-6) zeroSameBad++;
+    } else prevRide = lg;
+  }
+}
+ok(zeroSameBad === 0, '同名换乘按真实站台间步行计费、且不早于下车时刻，bad=' + zeroSameBad);
+ok(html.indexOf('号站台') >= 0 && html.indexOf('function pfFor') >= 0 && html.indexOf('function repairWalks') >= 0, '页面注入站台弹窗标记与 pfFor/repairWalks');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

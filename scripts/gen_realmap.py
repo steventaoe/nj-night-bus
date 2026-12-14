@@ -62,8 +62,15 @@ for r in net['routes']:
 
 stops_js = {}
 for n, s in net['stops'].items():
-    stops_js[n] = {'lat': round(s['lat'], 6), 'lng': round(s['lng'], 6),
-                   'routes': {rid: dis for rid, dis in coverage[n].items()}}
+    d = {'lat': round(s['lat'], 6), 'lng': round(s['lng'], 6),
+         'routes': {rid: dis for rid, dis in coverage[n].items()}}
+    pf = s.get('platforms')
+    if pf:
+        # [lat, lng, {rid: [dir idx]}] per physical platform; lat/lng above is the
+        # busiest one. 739 of 1099 names have >1 platform (median 74 m apart).
+        d['pf'] = [[round(p['lat'], 6), round(p['lng'], 6), p['uses']] for p in pf]
+        d['spread'] = s['spread_m']
+    stops_js[n] = d
 
 payload = {'asof': net['asof'], 'routes': routes_js, 'stops': stops_js}
 js = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
@@ -535,6 +542,7 @@ html = '''<!DOCTYPE html>
    <div class="hsec">
     <h3>读图基础</h3>
     <p>全图站点圆点大小统一，并随地图放大一并增大；白色圆点 = 普通站点（多线换乘站带深色边），<span style="color:#fbbf24">琥珀色圆点</span> = 单向站（仅某一方向停靠，弹窗注明方向）；虚线 = 地铁末班守时公交。</p>
+    <p><b>一个圆点 = 一个实体站台</b>：同名站点若上下行/不同线路的站台不在同一处，会画出多个圆点，弹窗标「N号站台」并给出与本站台最远的同名站台距离（全网 739 个站名有 ≥2 个站台，中位相距 74 m，最远 471 m）。换乘规划按<b>实际下车站台 → 实际上车站台</b>计步行，不再把同名换乘当作 0 m。</p>
     <p>点击站点弹出详情，查看各线路在此的停靠方向与下一班到站；点击侧栏线路名可缩放到该线走向。左上角图层控件可切换高德（GCJ02，国内快）/ OSM德国 / OSM标准（WGS84）底图。放大地图时站点圆点会随之增大，便于看清。</p>
    </div>
    <div class="hsec">
@@ -1019,6 +1027,32 @@ function godSig(){ return EVENT_VER+':'+EXTRA_DEPS.length; }
 // dispersal curve: ramp up over first 15 min, plateau, then decay to 0 at dur.
 function curveAt(dt,dur){ return dt<0||dt>dur?0:(dt<15?dt/15:Math.max(0,1-(dt-15)/Math.max(1,dur-15))); }
 function stopIdx(rid,di,nm){ const r=DATA.routes.find(x=>x.id===rid); return r?r.dirs[di].stops.indexOf(nm):-1; }
+// Walking speed behind every straight-line estimate on both pages: 4.5 km/h = 75 m/min.
+const WALK_MPM = 75;
+// ---- physical platforms ----
+// One stop name is often several kerbs: 739 of 1099 names have >=2 platforms, median
+// 74 m and up to 471 m apart (方山艺术营). pf is absent for single-platform names, so
+// synthesize it and let every consumer work in platforms uniformly.
+function pfsOf(nm){ const s=DATA.stops[nm]; if(!s)return [];
+  if(s._pf)return s._pf;
+  s._pf = s.pf ? s.pf.map(p=>({lat:p[0],lng:p[1],uses:p[2]}))
+               : [{lat:s.lat,lng:s.lng,uses:s.routes}];
+  return s._pf; }
+// The platform that rid|di actually calls at (first one as a fallback).
+function pfFor(nm,rid,di){ const L=pfsOf(nm);
+  for(let i=0;i<L.length;i++){ const u=L[i].uses[rid]; if(u&&u.indexOf(di)>=0)return L[i]; }
+  return L[0]; }
+// Coordinates for a stop, resolved to the serving platform when rid/di are known.
+function stCoord(nm,rid,di){ const p=(rid!=null&&di!=null)?pfFor(nm,rid,di):pfsOf(nm)[0];
+  return p?[p.lat,p.lng]:null; }
+// Distance from a point to the *nearest* platform of nm — a lower bound on the distance
+// to any specific serving platform, so it is safe for pruning candidate walks.
+function pfMinDist(nm,latlng){ let best=Infinity;
+  for(const p of pfsOf(nm)){ const d=distM(latlng,[p.lat,p.lng]); if(d<best)best=d; }
+  return best; }
+// Real platform-to-platform distance between two boardings (null if either is unknown).
+function pfWalk(nmA,ridA,diA,nmB,ridB,diB){ const a=pfFor(nmA,ridA,diA),b=pfFor(nmB,ridB,diB);
+  return (a&&b)?distM([a.lat,a.lng],[b.lat,b.lng]):null; }
 // pass-times of EXTRA_DEPS on (rid,nm) inside an event window. Adding 加车 puts more
 // departures in the denominator below, so the injected crowd splits and crowding eases.
 function extraPassTimes(rid,nm,ev){
@@ -1955,19 +1989,28 @@ function build() {
     const owAny = rids.some(rid => DATA.routes.find(x => x.id === rid).oneway.includes(nm));
     const col = inter ? '#0d1226' : DATA.routes.find(x => x.id === rids[0]).color;
     const owAmber = owAny && document.getElementById('owmark').checked;
-    const m = L.circleMarker(pt(st.lat, st.lng), {renderer: stopRenderer, radius: STOP_R * stopScale(map.getZoom()),
-      fillColor: owAmber ? '#fbbf24' : '#f5f7ff', fillOpacity: 1, color: owAmber ? '#0d1226' : col, weight: STOP_W});
-    m._inter = inter; m._ow = owAny; m._col = col;
-    let html = '<div class="ptitle">' + nm + (owAny ? ' <span class="owtag">◆单向站</span>' : '') +
-      ((SCHED.skipStops || []).some(x => x.name === nm) ? ' <span class="skiptag">时段飞站</span>' : '') + '</div>';
-    for (const rid of rids) {
-      const r = DATA.routes.find(x => x.id === rid);
-      html += '<div class="prow"><b style="color:' + r.color + '">' + r.label + '</b> ' + dirDesc(st, rid, nm) + '</div>';
-    }
-    m._stopInfo = {nm, st, html};
-    m.bindPopup(() => html + nextArrivals(nm, st), {autoPan: false});
-    m.bindTooltip(nm, {direction: 'top', offset: [0, -4]});
-    stopLayer.addLayer(m);
+    const pfs = pfsOf(nm);
+    pfs.forEach((p, pi) => {
+      const pst = {routes: p.uses};                       // platform-scoped view for popups
+      const m = L.circleMarker(pt(p.lat, p.lng), {renderer: stopRenderer, radius: STOP_R * stopScale(map.getZoom()),
+        fillColor: owAmber ? '#fbbf24' : '#f5f7ff', fillOpacity: 1, color: owAmber ? '#0d1226' : col, weight: STOP_W});
+      m._inter = inter; m._ow = owAny; m._col = col;
+      let html = '<div class="ptitle">' + nm +
+        (pfs.length > 1 ? ' <span class="owtag">' + (pi + 1) + '号站台</span>' : '') +
+        (owAny ? ' <span class="owtag">◆单向站</span>' : '') +
+        ((SCHED.skipStops || []).some(x => x.name === nm) ? ' <span class="skiptag">时段飞站</span>' : '') + '</div>';
+      if (pfs.length > 1) html += '<div class="prow" style="color:#8b96b8">同名 ' + pfs.length +
+        ' 个站台，与本站台最远相距 ' + Math.round(st.spread) + ' m（步行约 ' +
+        (st.spread / WALK_MPM).toFixed(1) + ' 分）</div>';
+      for (const rid of Object.keys(p.uses)) {
+        const r = DATA.routes.find(x => x.id === rid);
+        html += '<div class="prow"><b style="color:' + r.color + '">' + r.label + '</b> ' + dirDesc(pst, rid, nm) + '</div>';
+      }
+      m._stopInfo = {nm, st: pst, html};
+      m.bindPopup(() => html + nextArrivals(nm, pst), {autoPan: false});
+      m.bindTooltip(nm + (pfs.length > 1 ? '·' + (pi + 1) + '号站台' : ''), {direction: 'top', offset: [0, -4]});
+      stopLayer.addLayer(m);
+    });
   }
   for (const r of DATA.routes) {
     const g = L.layerGroup();
@@ -2016,7 +2059,7 @@ for (const r of DATA.routes) {
   div.onclick = e => {
     if (e.target.tagName === 'INPUT') return;
     const b = L.latLngBounds([]);
-    r.dirs[0].stops.forEach(n => b.extend(pt(DATA.stops[n].lat, DATA.stops[n].lng)));
+    r.dirs[0].stops.forEach(n => { const c = stCoord(n, r.id, 0); b.extend(pt(c[0], c[1])); });
     map.fitBounds(b, {padding: [40, 40]});
   };
   chips.appendChild(div);
@@ -2043,7 +2086,7 @@ const setAll = v => { document.querySelectorAll('.chip input').forEach(i => { i.
 document.getElementById('all').onclick = () => setAll(true);
 document.getElementById('none').onclick = () => setAll(false);
 document.getElementById('ss').onclick = () => { document.querySelectorAll('.chip input').forEach(i => { i.checked = i.dataset.r.startsWith('SS'); i.onchange(); }); };
-const allBounds = () => L.latLngBounds(Object.values(DATA.stops).map(s => pt(s.lat, s.lng)));
+const allBounds = () => L.latLngBounds(Object.keys(DATA.stops).flatMap(nm => pfsOf(nm).map(p => pt(p.lat, p.lng))));
 function homeView(){ if (isNarrow()) map.setView([32.06, 118.79], 12); else map.fitBounds(allBounds(), {padding: [30, 30]}); }
 document.getElementById('fit').onclick = () => map.fitBounds(allBounds(), {padding: [30, 30]});
 map.on('baselayerchange', e => {
@@ -2176,7 +2219,7 @@ map.on('click',e=>{ if(!armed||!GOD)return; const w=toWgs(e.latlng.lat,e.latlng.
 // sched[nm][rid] caches the scheduled pass-times in the window so eventBoard can conserve
 // the crowd across departures. Deterministic given the schedule + params.
 function createEvent(lat,lng,p,preset){
-  const ds=Object.keys(DATA.stops).map(nm=>[nm,distM([lat,lng],[DATA.stops[nm].lat,DATA.stops[nm].lng])]);
+  const ds=Object.keys(DATA.stops).map(nm=>[nm,pfMinDist(nm,[lat,lng])]);
   ds.sort((a,b)=>a[1]-b[1]);
   const tEnd=p.tStart+p.dur;
   // 只有"窗口内确有班车经过"的站点才能纾解客流：分到窗口内无班次站点的客流永远上不了车
